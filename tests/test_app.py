@@ -290,6 +290,40 @@ class AppSmokeTests(unittest.TestCase):
         confirm.assert_not_called()
         save.assert_not_called()
 
+    def test_replace_rechecks_profile_after_confirmation(self):
+        selected = self.ctrl.save_current("A")
+        db = self.game_root / "storage" / "mssdk.db"
+        db.write_bytes(b"updated")
+        app = self.make_app()
+
+        def rename_before_confirmation_returns(*args, **kwargs):
+            self.ctrl.rename_profile(selected.id, "renamed")
+            return True
+
+        with patch.object(app.dialogs, "askyesno", side_effect=rename_before_confirmation_returns), \
+                patch.object(app.dialogs, "showerror") as error:
+            app.on_replace_selected()
+
+        self.assertIn("请刷新", error.call_args.args[1])
+        self.assertEqual([meta.name for meta in self.store.list_profiles()], ["renamed"])
+        self.assertEqual((self.store.files_dir(selected.id) / "storage" / "mssdk.db").read_bytes(), b"db")
+
+    def test_refresh_and_switch_report_busy_without_clearing_selection(self):
+        selected = self.ctrl.save_current("A")
+        app = self.make_app()
+
+        with self.store.operation_lock(), patch.object(app.dialogs, "showerror") as error:
+            app._refresh_now()
+            self.assertIn("请稍后重试", app.status_var.get())
+            app.on_switch(launch=False)
+            self.assertIn("请稍后重试", app.status_var.get())
+
+        error.assert_not_called()
+        self.assertEqual(app._selected_id(), selected.id)
+        self.assertFalse(self.store.rollback_dir.exists())
+        app._refresh_now()
+        self.assertEqual(app.status_var.get(), "已刷新")
+
     def test_replace_missing_profile_reports_error(self):
         selected = self.ctrl.save_current("A")
         app = self.make_app()

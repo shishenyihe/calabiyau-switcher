@@ -37,10 +37,11 @@ def main():
         store = ProfileStore(local / "CalabiYauSwitcher")
         write_game_root(store.vault, paths.game_root)
         service = SnapshotService(paths, store)
-        for index, name in enumerate(("打包验证 A", "打包验证 B")):
-            db.write_bytes(f"fake-credential-{index}".encode())
-            meta = service.save_profile(name)
-        store.write_last_profile_id(meta.id)
+        with store.operation_lock():
+            for index, name in enumerate(("打包验证 A", "打包验证 B")):
+                db.write_bytes(f"fake-credential-{index}".encode())
+                meta = service.save_profile(name)
+            store.write_last_profile_id(meta.id)
         before = {p.relative_to(base).as_posix(): p.read_bytes() for p in base.rglob("*") if p.is_file()}
         temporary = base / "temp"
         temporary.mkdir()

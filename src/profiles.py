@@ -1,11 +1,24 @@
 from __future__ import annotations
 
+import errno
 import json
+import os
 import shutil
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+
+class VaultBusyError(RuntimeError):
+    """Another process is accessing the same profile directory."""
 
 
 @dataclass(frozen=True)
@@ -20,6 +33,28 @@ class ProfileStore:
         self.vault = Path(vault)
         self.profiles_root = self.vault / "profiles"
         self.rollback_dir = self.vault / "rollback"
+
+    @contextmanager
+    def operation_lock(self) -> Iterator[None]:
+        """Keep cooperating processes out of the vault until this operation ends."""
+        self.vault.mkdir(parents=True, exist_ok=True)
+        # Keep the empty file so every process locks the same file on disk.
+        with (self.vault / "vault.lock").open("a+b", buffering=0) as handle:
+            handle.seek(0)
+            try:
+                if os.name == "nt":
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                raise VaultBusyError("另一个窗口正在处理档案，请稍后重试。") from exc
+            try:
+                yield
+            finally:
+                if os.name == "nt":
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
     def profile_dir(self, profile_id: str) -> Path:
         return self.profiles_root / profile_id

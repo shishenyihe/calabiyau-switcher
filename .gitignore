@@ -16,6 +16,7 @@ vault/
 profiles/
 rollback/
 verify-scratch/
+vault.lock
 .save-*/
 config.json
 state.json

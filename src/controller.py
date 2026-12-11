@@ -77,13 +77,20 @@ class SwitcherController:
     def list_profiles(self) -> list[ProfileMeta]:
         return self.store.list_profiles()
 
-    def save_current(self, name: str) -> ProfileMeta:
-        meta = self.snapshot.save_profile(name)
-        self.store.write_last_profile_id(meta.id)
-        return meta
+    def save_current(self, name: str, *, expected_profile_id: str | None = None) -> ProfileMeta:
+        """Save by name. An empty expected ID requires the name to still be unused."""
+        with self.store.operation_lock():
+            if expected_profile_id is not None:
+                existing = self.store.find_by_name(name.strip())
+                if (existing.id if existing else "") != expected_profile_id:
+                    raise ValueError("档案已在其他窗口更改，请刷新后重试。")
+            meta = self.snapshot.save_profile(name)
+            self.store.write_last_profile_id(meta.id)
+            return meta
 
     def stop_game(self) -> list[BlockingProcess]:
-        return self._stop_blocking()
+        with self.store.operation_lock():
+            return self._stop_blocking()
 
     def switch_to(
         self,
@@ -91,18 +98,19 @@ class SwitcherController:
         stop_if_running: bool = False,
         launch: bool = False,
     ) -> ProfileMeta:
-        running = self._list_blocking()
-        if running and not stop_if_running:
-            raise ProcessesRunning(running)
-        if running:
-            remaining = self._stop_blocking()
-            if remaining:
-                raise ProcessesRunning(remaining)
-        meta = self.snapshot.restore_profile(profile_id)
-        self.store.write_last_profile_id(meta.id)
-        if launch:
-            self._launch_fn(self.paths.launcher_exe)
-        return meta
+        with self.store.operation_lock():
+            running = self._list_blocking()
+            if running and not stop_if_running:
+                raise ProcessesRunning(running)
+            if running:
+                remaining = self._stop_blocking()
+                if remaining:
+                    raise ProcessesRunning(remaining)
+            meta = self.snapshot.restore_profile(profile_id)
+            self.store.write_last_profile_id(meta.id)
+            if launch:
+                self._launch_fn(self.paths.launcher_exe)
+            return meta
 
     def game_root_valid(self) -> bool:
         return is_valid_game_root(self.paths.game_root)
@@ -111,19 +119,22 @@ class SwitcherController:
         root = Path(root)
         if not is_valid_game_root(root):
             raise ValueError(f"未找到启动器: {root / 'CalabiYau.exe'}")
-        write_game_root(self.store.vault, root)
-        self.paths = GamePaths(root, local_appdata=self.paths.local_appdata)
-        self.snapshot = SnapshotService(
-            self.paths,
-            self.store,
-            copy_file=self.snapshot.copy_file,
-        )
+        with self.store.operation_lock():
+            write_game_root(self.store.vault, root)
+            self.paths = GamePaths(root, local_appdata=self.paths.local_appdata)
+            self.snapshot = SnapshotService(
+                self.paths,
+                self.store,
+                copy_file=self.snapshot.copy_file,
+            )
 
     def delete_profile(self, profile_id: str) -> None:
-        self.store.delete(profile_id)
+        with self.store.operation_lock():
+            self.store.delete(profile_id)
 
     def rename_profile(self, profile_id: str, name: str) -> ProfileMeta:
-        return self.store.rename(profile_id, name)
+        with self.store.operation_lock():
+            return self.store.rename(profile_id, name)
 
 
 def _launch_exe(exe: Path) -> None:

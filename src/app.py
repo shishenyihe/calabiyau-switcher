@@ -9,7 +9,7 @@ from tkinter import filedialog, ttk
 from controller import CurrentStatus, ProcessesRunning, SwitcherController, build_controller
 from detect import find_candidates
 from processes import BlockingProcess
-from profiles import ProfileMeta
+from profiles import ProfileMeta, VaultBusyError
 from snapshot import RestoreError, SnapshotError
 from ui import BG, SELECTED, STATUS_COLORS, SURFACE, TEXT, DesktopLayout, ThemedDialogs, asset_path
 
@@ -152,14 +152,22 @@ class SwitcherApp(DesktopLayout):
         self._selected_full_name = name
         self.selected_var.set(f"已选：{name[:40]}{'…' if len(name) > 40 else ''}" if selected else "先用官方启动器登录，再保存当前登录态")
 
-    def refresh(self) -> None:
+    def refresh(self) -> bool:
+        try:
+            with self.ctrl.store.operation_lock():
+                status = self.ctrl.current_status()
+                profiles = self.ctrl.list_profiles()
+                last_id = self.ctrl.store.read_last_profile_id()
+        except (VaultBusyError, OSError) as exc:
+            self._report_operation_error("刷新失败", exc)
+            return False
+
         valid = self.ctrl.game_root_valid()
         if valid:
             self.path_var.set(f"游戏目录：{self.ctrl.paths.game_root}")
         else:
             self.path_var.set("游戏目录：未设置（请选择含 CalabiYau.exe 的安装目录）")
 
-        status = self.ctrl.current_status()
         matched = status.matched_profiles
         self._current_full_name = ""
         if status.match_state == "unique":
@@ -179,14 +187,16 @@ class SwitcherApp(DesktopLayout):
         self.current_var.set(current)
         self.match_hint_var.set(hint)
 
-        self._fill_tree(status)
+        self._fill_tree(status, profiles, last_id)
         self._sync_buttons()
+        return True
 
-    def _fill_tree(self, status: CurrentStatus) -> None:
+    def _fill_tree(
+        self, status: CurrentStatus, profiles: list[ProfileMeta], last_id: str | None
+    ) -> None:
         keep_id = self._selected_id()
         self.tree.delete(*self.tree.get_children())
         self._profile_ids = set()
-        profiles = self.ctrl.list_profiles()
         self._profiles = profiles
         self.count_var.set(f"{len(profiles)} 个")
         if not profiles:
@@ -229,7 +239,6 @@ class SwitcherApp(DesktopLayout):
             self.tree.selection_set(keep_id)
             self.tree.see(keep_id)
         elif self._profile_ids:
-            last_id = self.ctrl.store.read_last_profile_id()
             current = status.unique_profile if status.match_state == "unique" else None
             preferred_id = current.id if current is not None else last_id
             self.tree.selection_set(preferred_id if preferred_id in self._profile_ids else self.tree.get_children()[0])
@@ -260,12 +269,19 @@ class SwitcherApp(DesktopLayout):
     def _refresh_now(self) -> None:
         if self._busy:
             return
-        self.refresh()
-        self._set_status("已刷新", "ok")
+        if self.refresh():
+            self._set_status("已刷新", "ok")
 
     def _set_status(self, text: str, level: str = "info") -> None:
         self.status_var.set(text)
         self.status_label.configure(foreground=STATUS_COLORS.get(level, STATUS_COLORS["info"]))
+
+    def _report_operation_error(self, title: str, exc: Exception) -> None:
+        if isinstance(exc, VaultBusyError):
+            self._set_status(str(exc), "warn")
+            return
+        self._set_status(title, "error")
+        self.dialogs.showerror(title, str(exc), parent=self.root)
 
     def _on_activate(self, event: tk.Event) -> None:
         if self._busy:
@@ -327,6 +343,9 @@ class SwitcherApp(DesktopLayout):
                     return
                 except ValueError as exc:
                     self.dialogs.showerror("无效目录", str(exc), parent=self.root)
+                except (VaultBusyError, OSError) as exc:
+                    self._report_operation_error("设置目录失败", exc)
+                    return
         elif candidates:
             listed = "\n".join(str(item) for item in candidates[:5])
             self.dialogs.showinfo(
@@ -361,6 +380,9 @@ class SwitcherApp(DesktopLayout):
             self.dialogs.showerror("无效目录", str(exc), parent=self.root)
             self._set_status("游戏目录无效", "error")
             return
+        except (VaultBusyError, OSError) as exc:
+            self._report_operation_error("设置目录失败", exc)
+            return
         self.refresh()
         self._set_status(f"已设置游戏目录：{path}", "ok")
 
@@ -378,26 +400,29 @@ class SwitcherApp(DesktopLayout):
         if not name:
             self.dialogs.showerror("名称不能为空", "请输入档案名称，再保存。", parent=self.root)
             return
-        existing = self.ctrl.store.find_by_name(name)
+        try:
+            with self.ctrl.store.operation_lock():
+                existing = self.ctrl.store.find_by_name(name)
+                other = self.ctrl.other_profile_with_same_content(name) if existing is None else None
+        except (VaultBusyError, OSError) as exc:
+            self._report_operation_error("保存失败", exc)
+            return
         if existing is not None:
             if not self.dialogs.askyesno("覆盖档案", f"用当前登录文件覆盖「{name}」？旧快照将被替换。", parent=self.root):
                 self._set_status("已取消覆盖")
                 return
-        else:
-            other = self.ctrl.other_profile_with_same_content(name)
-            if other is not None and not self.dialogs.askyesno(
-                "登录文件内容一致",
-                f"登录文件与已有档案「{other.name}」一致。仍保存为「{name}」？\n这只表示文件内容相同，不用于判断账号身份。",
-                parent=self.root,
-            ):
-                self._set_status("已取消保存")
-                return
+        elif other is not None and not self.dialogs.askyesno(
+            "登录文件内容一致",
+            f"登录文件与已有档案「{other.name}」一致。仍保存为「{name}」？\n这只表示文件内容相同，不用于判断账号身份。",
+            parent=self.root,
+        ):
+            self._set_status("已取消保存")
+            return
         self._set_busy(True)
         try:
-            meta = self.ctrl.save_current(name)
+            meta = self.ctrl.save_current(name, expected_profile_id=existing.id if existing else "")
         except Exception as exc:
-            self._set_status("保存失败", "error")
-            self.dialogs.showerror("保存失败", str(exc), parent=self.root)
+            self._report_operation_error("保存失败", exc)
             return
         finally:
             self._set_busy(False)
@@ -415,10 +440,10 @@ class SwitcherApp(DesktopLayout):
             self.dialogs.showinfo("未选择", "请先选择一个档案。", parent=self.root)
             return
         try:
-            selected = self.ctrl.store.get(profile_id)
+            with self.ctrl.store.operation_lock():
+                selected = self.ctrl.store.get(profile_id)
         except Exception as exc:
-            self._set_status("替换失败", "error")
-            self.dialogs.showerror("替换失败", str(exc), parent=self.root)
+            self._report_operation_error("替换失败", exc)
             return
         if not self.dialogs.askyesno(
             "替换登录态",
@@ -430,10 +455,9 @@ class SwitcherApp(DesktopLayout):
             return
         self._set_busy(True)
         try:
-            meta = self.ctrl.save_current(selected.name)
+            meta = self.ctrl.save_current(selected.name, expected_profile_id=selected.id)
         except Exception as exc:
-            self._set_status("替换失败", "error")
-            self.dialogs.showerror("替换失败", str(exc), parent=self.root)
+            self._report_operation_error("替换失败", exc)
             return
         finally:
             self._set_busy(False)
@@ -447,7 +471,12 @@ class SwitcherApp(DesktopLayout):
         if not profile_id:
             self.dialogs.showinfo("未选择", "请先选择一个档案。", parent=self.root)
             return
-        meta = self.ctrl.store.get(profile_id)
+        try:
+            with self.ctrl.store.operation_lock():
+                meta = self.ctrl.store.get(profile_id)
+        except (VaultBusyError, OSError) as exc:
+            self._report_operation_error("重命名失败", exc)
+            return
         name = self.dialogs.askstring(
             "重命名",
             "新名称：",
@@ -459,9 +488,8 @@ class SwitcherApp(DesktopLayout):
             return
         try:
             renamed = self.ctrl.rename_profile(profile_id, name)
-        except ValueError as exc:
-            self.dialogs.showerror("重命名失败", str(exc), parent=self.root)
-            self._set_status("重命名失败", "error")
+        except (VaultBusyError, OSError, ValueError) as exc:
+            self._report_operation_error("重命名失败", exc)
             return
         self.refresh()
         self._set_status(f"已重命名为「{renamed.name}」", "ok")
@@ -473,7 +501,12 @@ class SwitcherApp(DesktopLayout):
         if not profile_id:
             self.dialogs.showinfo("未选择", "请先选择一个档案。", parent=self.root)
             return
-        meta = self.ctrl.store.get(profile_id)
+        try:
+            with self.ctrl.store.operation_lock():
+                meta = self.ctrl.store.get(profile_id)
+        except (VaultBusyError, OSError) as exc:
+            self._report_operation_error("删除失败", exc)
+            return
         if not self.dialogs.askyesno(
             "删除档案",
             f"删除「{meta.name}」？\n此操作只删除保存的快照，不修改游戏当前登录文件。",
@@ -481,7 +514,11 @@ class SwitcherApp(DesktopLayout):
         ):
             self._set_status("已取消删除")
             return
-        self.ctrl.delete_profile(profile_id)
+        try:
+            self.ctrl.delete_profile(profile_id)
+        except (VaultBusyError, OSError) as exc:
+            self._report_operation_error("删除失败", exc)
+            return
         self.refresh()
         self._set_status(f"已删除「{meta.name}」", "ok")
 
@@ -494,6 +531,9 @@ class SwitcherApp(DesktopLayout):
         self._set_busy(True)
         try:
             remaining = self.ctrl.stop_game()
+        except (VaultBusyError, OSError) as exc:
+            self._report_operation_error("结束进程失败", exc)
+            return
         finally:
             self._set_busy(False)
         if remaining:
@@ -550,6 +590,9 @@ class SwitcherApp(DesktopLayout):
             self._set_busy(False)
 
     def _handle_switch_error(self, exc: Exception) -> None:
+        if isinstance(exc, VaultBusyError):
+            self._report_operation_error("切换失败", exc)
+            return
         if isinstance(exc, ProcessesRunning):
             self._set_status("占用：进程未能结束", "error")
             self.dialogs.showerror("占用", str(exc), parent=self.root)
