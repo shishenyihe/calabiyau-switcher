@@ -46,10 +46,7 @@ def main():
         temporary = base / "temp"
         temporary.mkdir()
         env = dict(os.environ, USERPROFILE=str(test_home), LOCALAPPDATA=str(local),
-                   APPDATA=str(test_home / "AppData" / "Roaming"), TEMP=str(temporary), TMP=str(temporary),
-                   __COMPAT_LAYER="RunAsInvoker")
-        # RunAsInvoker limits this child to existing user rights; it grants no
-        # privileges and changes no Windows setting or the delivered manifest.
+                   APPDATA=str(test_home / "AppData" / "Roaming"), TEMP=str(temporary), TMP=str(temporary))
         process = subprocess.Popen([str(executable)], env=env, cwd=base,
                                    creationflags=subprocess.CREATE_NO_WINDOW)
         print(json.dumps({"pid": process.pid, "mode": "ordinary-user-startup-only"}), flush=True)

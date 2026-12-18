@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from pathlib import Path
 from typing import Iterable
+
+from paths import GamePaths, checked_path
 
 LAUNCHER_NAME = "CalabiYau.exe"
 NAME_MARKERS = ("卡拉比丘", "calabiyau")
@@ -12,8 +12,11 @@ NAME_MARKERS = ("卡拉比丘", "calabiyau")
 
 def is_valid_game_root(root: Path) -> bool:
     try:
-        return (Path(root) / LAUNCHER_NAME).is_file()
-    except OSError:
+        paths = GamePaths(root)
+        return (checked_path(paths.launcher_exe).is_file()
+                and (checked_path(paths.game_root / "storage").is_dir()
+                     or checked_path(paths.game_exe).is_file()))
+    except (OSError, ValueError):
         return False
 
 
@@ -26,10 +29,7 @@ def _normalize_root(path: Path) -> Path:
     path = Path(path)
     if path.suffix.lower() == ".exe":
         path = path.parent
-    try:
-        return path.resolve()
-    except OSError:
-        return path
+    return path
 
 
 def _unique_valid(paths: Iterable[Path]) -> list[Path]:
@@ -79,62 +79,14 @@ def list_uninstall_entries() -> list[tuple[str, str]]:
     return found
 
 
-def _resolve_lnk(lnk: Path) -> Path | None:
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    script = (
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($args[0]); "
-        "$s.TargetPath"
-    )
-    try:
-        completed = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", script, str(lnk)],
-            capture_output=True,
-            text=True,
-            check=False,
-            creationflags=creationflags,
-        )
-    except OSError:
-        return None
-    target = (completed.stdout or "").strip()
-    return Path(target) if target else None
-
-
-def list_shortcut_targets() -> list[Path]:
-    folders = [
-        Path.home() / "Desktop",
-        Path.home() / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu",
-        Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Desktop",
-        Path(r"C:\ProgramData\Microsoft\Windows\Start Menu"),
-    ]
-    results: list[Path] = []
-    for folder in folders:
-        if not folder.is_dir():
-            continue
-        try:
-            links = folder.rglob("*.lnk")
-        except OSError:
-            continue
-        for lnk in links:
-            if not _name_matches(lnk.stem):
-                continue
-            target = _resolve_lnk(lnk)
-            if target:
-                results.append(target)
-    return results
-
-
 def find_candidates(
     drive_roots: Iterable[Path] | None = None,
-    shortcut_targets: Iterable[Path] | None = None,
     uninstall_locations: Iterable[tuple[str, str]] | None = None,
 ) -> list[Path]:
     paths: list[Path] = []
     if drive_roots is None:
         drive_roots = [Path(f"{letter}:/CalabiYau") for letter in "EDC"]
     paths.extend(Path(item) for item in drive_roots)
-    if shortcut_targets is None:
-        shortcut_targets = list_shortcut_targets()
-    paths.extend(Path(item) for item in shortcut_targets)
     if uninstall_locations is None:
         uninstall_locations = list_uninstall_entries()
     for name, location in uninstall_locations:
@@ -149,28 +101,28 @@ def config_path(vault: Path) -> Path:
 
 def read_configured_game_root(vault: Path) -> Path | None:
     path = config_path(vault)
-    if not path.is_file():
-        return None
     try:
+        if not checked_path(path).is_file():
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return None
-    stored = data.get("game_root")
-    if not stored:
+    stored = data.get("game_root") if isinstance(data, dict) else None
+    if not isinstance(stored, str) or not stored:
         return None
     root = Path(stored)
     return root if is_valid_game_root(root) else None
 
 
 def write_game_root(vault: Path, root: Path) -> None:
-    vault_dir = Path(vault)
+    vault_dir = checked_path(Path(vault))
     vault_dir.mkdir(parents=True, exist_ok=True)
     root = Path(root)
     payload = {
         "game_root": str(root),
         "launcher_exe": str(root / LAUNCHER_NAME),
     }
-    config_path(vault_dir).write_text(
+    checked_path(config_path(vault_dir)).write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )

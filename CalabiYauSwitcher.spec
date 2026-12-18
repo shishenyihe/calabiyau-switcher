@@ -8,7 +8,7 @@ a = Analysis(
     [str(ROOT / "run.py")],
     pathex=[str(ROOT / "src")],
     binaries=[],
-    datas=[(str(ROOT / "assets"), "assets")],
+    datas=[(str(ROOT / "assets"), "assets"), (str(ROOT / "LICENSE"), ".")],
     hiddenimports=[
         "detect",
         "app",
@@ -62,5 +62,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    uac_admin=True,
+    uac_admin=False,
 )

@@ -94,22 +94,17 @@ class RequestStopTests(unittest.TestCase):
         self.assertEqual(len(remaining), 1)
         self.assertEqual(remaining[0].pid, 22)
 
-    def test_default_stop_kills_each_image_once(self):
-        calls: list[list[str]] = []
+    def test_default_stop_requires_validated_directory(self):
+        with self.assertRaises(OSError):
+            request_stop(list_fn=lambda: [BlockingProcess("CalabiYau.exe", 11)])
 
-        def run(args: list[str]) -> object:
-            calls.append(list(args))
-            return None
-
-        remaining = request_stop(run_fn=run, list_fn=lambda: [])
-        self.assertEqual(remaining, [])
-        self.assertEqual(
-            calls,
-            [
-                ["taskkill", "/F", "/T", "/IM", "CalabiYau.exe"],
-                ["taskkill", "/F", "/T", "/IM", "TQMCenter_64.exe"],
-            ],
-        )
+    def test_image_must_match_name_and_game_root(self):
+        from processes import belongs_to_game
+        root = Path("C:/Games/CalabiYau")
+        proc = BlockingProcess("CalabiYau.exe", 11)
+        self.assertTrue(belongs_to_game(proc, root / "CalabiYau.exe", root))
+        self.assertFalse(belongs_to_game(proc, root / "Other.exe", root))
+        self.assertFalse(belongs_to_game(proc, root.parent / "CalabiYau.exe", root))
 
     def test_hidden_run_sets_no_window_flag(self):
         import subprocess

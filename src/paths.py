@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
+
 
 def local_appdata_dir() -> Path:
     configured = os.environ.get("LOCALAPPDATA")
@@ -95,3 +97,33 @@ def _sqlite_sidecars(db_path: Path) -> list[Path]:
     if db_path.suffix.lower() != ".db":
         return []
     return [Path(str(db_path) + "-wal"), Path(str(db_path) + "-shm")]
+
+
+def checked_path(path: Path) -> Path:
+    """Reject redirected components before reading, overwriting or removing files."""
+    if not path.is_absolute() or ".." in path.parts or path.drive.startswith("\\\\"):
+        raise OSError("请使用本机绝对路径")
+    if os.name == "nt":
+        import ctypes
+        if ctypes.windll.kernel32.GetDriveTypeW(path.anchor) == 4:  # DRIVE_REMOTE
+            raise OSError("不支持网络驱动器")
+    for part in (*reversed(path.parents), path):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            continue
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)):
+            raise OSError("为保护登录文件，不支持链接或重解析点")
+    return path
+
+
+def check_tree(root: Path) -> None:
+    checked_path(root)
+    if not root.exists():
+        return
+    for child in root.iterdir():
+        checked_path(child)
+        if child.is_dir():
+            check_tree(child)

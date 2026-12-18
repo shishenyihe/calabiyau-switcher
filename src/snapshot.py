@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from paths import GamePaths
+from paths import GamePaths, checked_path, check_tree
 from profiles import ProfileMeta, ProfileStore
 
 CopyFn = Callable[[Path, Path], object]
@@ -72,7 +72,7 @@ class SnapshotService:
 
         def file_state(path: Path):
             try:
-                info = path.stat()
+                info = checked_path(path).stat()
             except FileNotFoundError:
                 return None
             if not stat.S_ISREG(info.st_mode):
@@ -98,13 +98,14 @@ class SnapshotService:
         if not name:
             raise SnapshotError("档案名不能为空")
         required = next(item for item in self.paths.base_files() if item.required)
+        self._check_live_paths()
         if not required.source.is_file():
             raise RequiredFileMissing(f"缺少必需文件: {required.source}")
 
         existing = self.store.find_by_name(name)
         profile_id = existing.id if existing else self.store.new_id()
         before = self.content_signature()
-        self.store.vault.mkdir(parents=True, exist_ok=True)
+        checked_path(self.store.vault).mkdir(parents=True, exist_ok=True)
         # Keep staging and backup outside profiles so neither appears in the UI.
         transaction = Path(tempfile.mkdtemp(prefix=".save-", dir=self.store.vault))
         keep_backup = False
@@ -115,7 +116,11 @@ class SnapshotService:
             manifest = []
             for item in self.paths.live_files():
                 self.copy_file(item.source, files_dir / item.relative)
-                manifest.append({"relative": item.relative.as_posix(), "required": item.required})
+                manifest.append({
+                    "relative": item.relative.as_posix(),
+                    "required": item.required,
+                    "sha256": _sha256(files_dir / item.relative),
+                })
             (staged.profile_dir(profile_id) / "manifest.json").write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8",
             )
@@ -128,6 +133,7 @@ class SnapshotService:
             target.parent.mkdir(parents=True, exist_ok=True)
             backup = transaction / "previous"
             if target.exists():
+                check_tree(target)
                 target.rename(backup)
             try:
                 staged.profile_dir(profile_id).rename(target)
@@ -157,6 +163,7 @@ class SnapshotService:
     def restore_profile(self, profile_id: str) -> ProfileMeta:
         meta = self.store.get(profile_id)
         files_dir = self.store.files_dir(profile_id)
+        self._check_live_paths()
         self._validate_profile(profile_id, files_dir)
         self._write_rollback()
         try:
@@ -172,14 +179,37 @@ class SnapshotService:
             raise RestoreError(f"切换失败，已恢复切换前的文件: {exc}") from exc
         return meta
 
+    def _check_live_paths(self) -> None:
+        for item in self.paths.tracked_files():
+            path = checked_path(item.source)
+            if path.exists() and not path.is_file():
+                raise OSError("登录文件路径异常")
+
     def _validate_profile(self, profile_id: str, files_dir: Path) -> None:
         if not files_dir.is_dir():
             raise RestoreError(f"档案文件缺失: {profile_id}")
         for item in self.paths.tracked_files():
             if item.required and not (files_dir / item.relative).is_file():
                 raise RestoreError(f"档案缺少必需文件: {item.relative.as_posix()}")
-        for relative in sorted(self._profile_relatives(files_dir)):
+        check_tree(files_dir)
+        files = self._profile_relatives(files_dir)
+        for relative in sorted(files):
             self.destination_for(relative)
+        manifest = checked_path(files_dir.parent / "manifest.json")
+        try:
+            entries = json.loads(manifest.read_text(encoding="utf-8"))
+            if not isinstance(entries, list) or len(entries) != len(files):
+                raise ValueError
+            records = {entry["relative"]: entry for entry in entries}
+            if set(records) != {path.as_posix() for path in files}:
+                raise ValueError
+            # Older versions recorded the complete list without hashes.
+            if any("sha256" in entry for entry in entries):
+                for path in files:
+                    if records[path.as_posix()]["sha256"] != _sha256(files_dir / path):
+                        raise ValueError
+        except (OSError, KeyError, TypeError, ValueError, RecursionError) as exc:
+            raise RestoreError("档案清单缺失、文件不完整或校验失败，请重新登录后保存。") from exc
 
     def _profile_relatives(self, files_dir: Path) -> set[Path]:
         return {path.relative_to(files_dir) for path in files_dir.rglob("*") if path.is_file()}
@@ -208,8 +238,7 @@ class SnapshotService:
 
     def _write_rollback(self) -> None:
         rollback = self.store.rollback_dir
-        if rollback.exists():
-            shutil.rmtree(rollback)
+        self.store.clear_rollback()
         rollback.mkdir(parents=True, exist_ok=True)
         present: list[str] = []
         for item in self.paths.tracked_files():
@@ -238,8 +267,9 @@ class SnapshotService:
 
     def _restore_rollback(self) -> None:
         rollback = self.store.rollback_dir
+        check_tree(rollback)
         if not rollback.is_dir():
-            return
+            raise RestoreError("回滚备份不存在")
         present = self._read_rollback_present()
         if present is not None:
             for item in self.paths.tracked_files():

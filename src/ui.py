@@ -123,6 +123,10 @@ class DesktopLayout:
         ttk.Label(titles, text="账户切换器  /  本机登录档案", style="Muted.TLabel").pack(anchor="w")
         self.btn_help = self._button(header, "使用说明", "help", self.on_help)
         self.btn_help.pack(side="right")
+        self.btn_release = ttk.Button(header, text="查看新版 ↗", command=self.on_release, width=0)
+        self.btn_release.pack(side="right", padx=u(8))
+        self.btn_clear = ttk.Button(header, text="清理回滚备份", command=self.on_clear_rollback, width=0)
+        self.btn_clear.pack(side="right")
 
         status = tk.Frame(self.root, background=SURFACE, highlightbackground=BORDER,
                           highlightthickness=1, padx=u(16), pady=u(12))

@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import os
 import tkinter as tk
 from tkinter import font as tkfont
 from datetime import datetime, timezone
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from controller import CurrentStatus, ProcessesRunning, SwitcherController, build_controller
+from controller import CurrentStatus, LaunchError, ProcessesRunning, SwitcherController, build_controller
 from detect import find_candidates
 from processes import BlockingProcess
 from profiles import ProfileMeta, VaultBusyError
 from snapshot import RestoreError, SnapshotError
 from ui import BG, SELECTED, STATUS_COLORS, SURFACE, TEXT, DesktopLayout, ThemedDialogs, asset_path
 
+
+VERSION = "1.0.1"
+RELEASES_URL = "https://github.com/shishenyihe/calabiyau-switcher/releases"
 
 DISCLAIMER = (
     "每个账号先在本机用官方启动器登录，再保存档案。\n\n"
@@ -24,7 +28,8 @@ DISCLAIMER = (
     "档案名称会保留。"
     "换电脑也需要重新登录并保存。\n\n"
     "档案含登录凭证，位于 %LOCALAPPDATA%\\CalabiYauSwitcher，"
-    "请勿上传、分享或复制到其他电脑。"
+    "请勿上传、分享或复制到其他电脑。\n\n"
+    "「查看新版」会用浏览器打开 GitHub 发布页。程序不会自动联网或下载。"
 )
 
 
@@ -67,7 +72,7 @@ class SwitcherApp(DesktopLayout):
         self._sort_column = "saved_at"
         self._sort_reverse = True
         self._busy = False
-        root.title("卡拉比丘账户切换器")
+        root.title(f"卡拉比丘账户切换器 v{VERSION}")
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96)
         self.u = lambda value: round(value * self.scale)
         self.dialogs = ThemedDialogs(root, self.scale)
@@ -86,6 +91,29 @@ class SwitcherApp(DesktopLayout):
         self._build()
         self._bind_shortcuts()
         self.refresh()
+
+    def on_release(self) -> None:
+        if self._busy:
+            return
+        try:
+            os.startfile(RELEASES_URL)
+        except OSError:
+            self.dialogs.showinfo("请在浏览器中打开", RELEASES_URL, parent=self.root)
+
+    def on_clear_rollback(self) -> None:
+        if self._busy or not self.dialogs.askyesno(
+            "清理回滚备份",
+            "确定删除上次切换前的登录文件备份？清理后无法用它恢复。"
+            "如果上次切换失败且尚未恢复，请取消。保存的档案和当前游戏文件不受影响。",
+            parent=self.root,
+        ):
+            return
+        try:
+            self.ctrl.clear_rollback()
+        except (VaultBusyError, OSError) as exc:
+            self._report_operation_error("清理失败", exc)
+            return
+        self._set_status("已清理回滚备份", "ok")
 
     def on_help(self) -> None:
         if not self._busy:
@@ -108,6 +136,8 @@ class SwitcherApp(DesktopLayout):
             self.btn_refresh,
             self.btn_change_dir,
             self.btn_help,
+            self.btn_clear,
+            self.btn_release,
         )
 
     def _on_root_configure(self, event: tk.Event) -> None:
@@ -144,7 +174,7 @@ class SwitcherApp(DesktopLayout):
         self.btn_stop.configure(state=state(True))
         self.btn_rename.configure(state=state(has_selection))
         self.btn_delete.configure(state=state(has_selection))
-        for button in (self.btn_refresh, self.btn_change_dir, self.btn_help):
+        for button in (self.btn_refresh, self.btn_change_dir, self.btn_help, self.btn_clear, self.btn_release):
             button.configure(state=state(True))
         selected_id = self._selected_id()
         selected = next((meta for meta in getattr(self, "_profiles", []) if meta.id == selected_id), None)
@@ -166,7 +196,7 @@ class SwitcherApp(DesktopLayout):
         if valid:
             self.path_var.set(f"游戏目录：{self.ctrl.paths.game_root}")
         else:
-            self.path_var.set("游戏目录：未设置（请选择含 CalabiYau.exe 的安装目录）")
+            self.path_var.set("游戏目录：未设置（请选择完整的游戏安装目录）")
 
         matched = status.matched_profiles
         self._current_full_name = ""
@@ -184,6 +214,8 @@ class SwitcherApp(DesktopLayout):
                     else "当前文件与已保存快照不一致；仍可选择档案切换，或登录后保存。")
         if status.unavailable_profile_ids and matched:
             hint += " 部分档案文件无法读取。"
+        if self.ctrl.store.skipped_count:
+            hint += f" 已跳过 {self.ctrl.store.skipped_count} 个损坏或无法读取的档案。"
         self.current_var.set(current)
         self.match_hint_var.set(hint)
 
@@ -350,13 +382,13 @@ class SwitcherApp(DesktopLayout):
             listed = "\n".join(str(item) for item in candidates[:5])
             self.dialogs.showinfo(
                 "检测到多个目录",
-                "请选择卡拉比丘安装目录（内含 CalabiYau.exe）。\n\n" + listed,
+                "请选择包含 CalabiYau.exe 和游戏文件的完整安装目录。\n\n" + listed,
                 parent=self.root,
             )
         else:
             self.dialogs.showinfo(
                 "需要游戏目录",
-                "未找到启动器。请选择卡拉比丘安装目录（内含 CalabiYau.exe）。",
+                "未找到启动器。请选择包含 CalabiYau.exe 和游戏文件的完整安装目录。",
                 parent=self.root,
             )
         self.on_change_dir()
@@ -509,7 +541,7 @@ class SwitcherApp(DesktopLayout):
             return
         if not self.dialogs.askyesno(
             "删除档案",
-            f"删除「{meta.name}」？\n此操作只删除保存的快照，不修改游戏当前登录文件。",
+            f"删除「{meta.name}」？\n此操作只删除保存的快照，不会注销账号。当前登录文件和回滚备份仍可能保留凭证。",
             parent=self.root,
         ):
             self._set_status("已取消删除")
@@ -525,7 +557,7 @@ class SwitcherApp(DesktopLayout):
     def on_stop(self) -> None:
         if self._busy:
             return
-        if not self.dialogs.askyesno("结束进程", "结束卡拉比丘启动器和游戏？", parent=self.root):
+        if not self.dialogs.askyesno("结束进程", "强制结束卡拉比丘启动器和游戏？未保存的进度可能丢失。", parent=self.root):
             self._set_status("已取消结束进程")
             return
         self._set_busy(True)
@@ -569,6 +601,12 @@ class SwitcherApp(DesktopLayout):
         self._set_busy(True)
         try:
             return self.ctrl.switch_to(profile_id, stop_if_running=stop_if_running, launch=launch)
+        except LaunchError as exc:
+            self._set_busy(False)
+            self.refresh()
+            self._set_status(str(exc), "warn")
+            self.dialogs.showinfo("已切换，启动失败", str(exc), parent=self.root)
+            return None
         except ProcessesRunning as exc:
             self._set_busy(False)
             if stop_if_running:
@@ -577,7 +615,7 @@ class SwitcherApp(DesktopLayout):
                 return None
             if not self.dialogs.askyesno(
                 "进程占用",
-                "启动器或游戏正在运行，结束后再切换？\n" + _format_processes(exc.processes),
+                "启动器或游戏正在运行，强制结束后再切换？\n" + _format_processes(exc.processes),
                 parent=self.root,
             ):
                 self._set_status("占用：已取消切换", "warn")
@@ -605,7 +643,7 @@ class SwitcherApp(DesktopLayout):
             self._set_status("切换失败", "error")
             self.dialogs.showerror("切换失败", str(exc), parent=self.root)
             return
-        self._set_status("拷贝失败", "error")
+        self._set_status("切换失败", "error")
         self.dialogs.showerror("切换失败", str(exc), parent=self.root)
 
 

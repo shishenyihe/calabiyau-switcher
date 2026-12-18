@@ -422,6 +422,36 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(str(app.btn_switch.cget("state")), "disabled")
         self.assertEqual(str(app.btn_save.cget("state")), "normal")
 
+    def test_launch_failure_reports_successful_switch(self):
+        profile = self.ctrl.save_current("A")
+        db = self.game_root / "storage" / "mssdk.db"
+        db.write_bytes(b"B")
+        app = self.make_app()
+        with patch.object(self.ctrl, "_launch_fn", side_effect=PermissionError()), patch.object(
+            app.dialogs, "showinfo"
+        ) as info:
+            app.on_switch(True)
+        self.assertEqual(db.read_bytes(), b"db")
+        self.assertIn("已切换", info.call_args.args[0])
+        self.assertFalse(app._busy)
+
+    def test_release_page_only_opens_on_click(self):
+        with patch("app.os.startfile") as launch:
+            app = self.make_app()
+            launch.assert_not_called()
+            app.btn_release.invoke()
+            launch.assert_called_once_with("https://github.com/shishenyihe/calabiyau-switcher/releases")
+
+    def test_clear_backup_requires_confirmation(self):
+        profile = self.ctrl.save_current("A")
+        self.ctrl.switch_to(profile.id)
+        app = self.make_app()
+        with patch.object(app.dialogs, "askyesno", side_effect=[False, True]):
+            app.btn_clear.invoke()
+            self.assertTrue(self.store.rollback_dir.exists())
+            app.btn_clear.invoke()
+            self.assertFalse(self.store.rollback_dir.exists())
+
     def test_busy_disables_all_buttons(self):
         self.ctrl.save_current("大号")
         app = self.make_app()

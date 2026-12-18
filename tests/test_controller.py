@@ -7,7 +7,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from controller import ProcessesRunning, SwitcherController, default_vault
+from controller import LaunchError, _launch_exe, ProcessesRunning, SwitcherController, default_vault
 from paths import GamePaths
 from processes import BlockingProcess
 from profiles import ProfileStore
@@ -165,6 +165,34 @@ class SwitcherControllerTests(unittest.TestCase):
         renamed = self.ctrl.rename_profile(meta.id, "小号")
         self.assertEqual(renamed.name, "小号")
         self.assertEqual(self.ctrl.current_status().matched_profiles[0].name, "小号")
+
+    def test_launcher_requests_elevation_only_on_740(self):
+        exe = self.paths.launcher_exe
+        error = OSError("elevation required")
+        error.winerror = 740
+        with patch("controller.subprocess.Popen", side_effect=error), patch("os.startfile") as start:
+            _launch_exe(exe)
+            start.assert_called_once_with(str(exe), "runas", cwd=str(exe.parent))
+
+    def test_no_elevation_for_normal_launch_or_access_error(self):
+        with patch("controller.subprocess.Popen") as launch, patch("os.startfile") as start:
+            _launch_exe(self.paths.launcher_exe)
+            launch.assert_called_once()
+            launch.side_effect = PermissionError("denied")
+            with self.assertRaises(PermissionError):
+                _launch_exe(self.paths.launcher_exe)
+            start.assert_not_called()
+
+    def test_cancel_elevation_preserves_switch(self):
+        profile = self.ctrl.save_current("A")
+        db = self.game_root / "storage" / "mssdk.db"
+        db.write_bytes(b"changed")
+        error = OSError("cancelled")
+        error.winerror = 1223
+        with patch.object(self.ctrl, "_launch_fn", side_effect=error):
+            with self.assertRaisesRegex(LaunchError, "取消"):
+                self.ctrl.switch_to(profile.id, launch=True)
+        self.assertEqual(db.read_bytes(), b"db")
 
     def test_set_game_root_requires_launcher(self):
         with self.assertRaises(ValueError):

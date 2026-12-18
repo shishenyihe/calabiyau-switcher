@@ -25,7 +25,7 @@ class DetectTests(unittest.TestCase):
         self._ctx.cleanup()
 
     def _make_install(self, folder: Path) -> Path:
-        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "storage").mkdir(parents=True, exist_ok=True)
         (folder / "CalabiYau.exe").write_bytes(b"exe")
         return folder
 
@@ -42,8 +42,7 @@ class DetectTests(unittest.TestCase):
         empty = self.root / "D" / "CalabiYau"
         empty.mkdir(parents=True)
         found = find_candidates(
-            drive_roots=[a, empty],
-            shortcut_targets=[b / "CalabiYau.exe"],
+            drive_roots=[a, empty, a],
             uninstall_locations=[( "卡拉比丘", str(b) )],
         )
         self.assertEqual(found, [a, b])
@@ -52,7 +51,6 @@ class DetectTests(unittest.TestCase):
         install = self._make_install(self.root / "Game")
         found = find_candidates(
             drive_roots=[],
-            shortcut_targets=[],
             uninstall_locations=[("Some Other Game", str(install))],
         )
         self.assertEqual(found, [])

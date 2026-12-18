@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,10 @@ from paths import GamePaths, local_appdata_dir
 from processes import BlockingProcess, list_blocking_processes, request_stop
 from profiles import ProfileMeta, ProfileStore
 from snapshot import SignatureUnavailable, SnapshotService
+
+
+class LaunchError(OSError):
+    pass
 
 
 class ProcessesRunning(Exception):
@@ -46,7 +51,7 @@ class SwitcherController:
         self.store = store
         self.snapshot = snapshot
         self._list_blocking = list_blocking or list_blocking_processes
-        self._stop_blocking = stop_blocking or request_stop
+        self._stop_blocking = stop_blocking or self._stop_verified_game
         self._launch_fn = launch_fn or _launch_exe
 
     def current_status(self) -> CurrentStatus:
@@ -88,6 +93,15 @@ class SwitcherController:
             self.store.write_last_profile_id(meta.id)
             return meta
 
+    def _stop_verified_game(self) -> list[BlockingProcess]:
+        if not self.game_root_valid():
+            raise OSError("请先确认游戏安装目录")
+        return request_stop(game_root=self.paths.game_root)
+
+    def clear_rollback(self) -> None:
+        with self.store.operation_lock():
+            self.store.clear_rollback()
+
     def stop_game(self) -> list[BlockingProcess]:
         with self.store.operation_lock():
             return self._stop_blocking()
@@ -109,7 +123,14 @@ class SwitcherController:
             meta = self.snapshot.restore_profile(profile_id)
             self.store.write_last_profile_id(meta.id)
             if launch:
-                self._launch_fn(self.paths.launcher_exe)
+                try:
+                    self._launch_fn(self.paths.launcher_exe)
+                except OSError as exc:
+                    code = getattr(exc, "winerror", None)
+                    if code == 1223:
+                        raise LaunchError("登录文件已切换，已取消启动器的管理员授权。") from exc
+                    detail = f"（Windows 错误 {code}）" if code else ""
+                    raise LaunchError(f"登录文件已切换，启动失败{detail}。请手动打开官方启动器。") from exc
             return meta
 
     def game_root_valid(self) -> bool:
@@ -118,7 +139,7 @@ class SwitcherController:
     def set_game_root(self, root: Path) -> None:
         root = Path(root)
         if not is_valid_game_root(root):
-            raise ValueError(f"未找到启动器: {root / 'CalabiYau.exe'}")
+            raise ValueError(f"请选择本机完整游戏目录，需包含 CalabiYau.exe 和 storage 目录或游戏主程序。")
         with self.store.operation_lock():
             write_game_root(self.store.vault, root)
             self.paths = GamePaths(root, local_appdata=self.paths.local_appdata)
@@ -138,13 +159,15 @@ class SwitcherController:
 
 
 def _launch_exe(exe: Path) -> None:
-    if not exe.is_file():
+    if not is_valid_game_root(exe.parent):
         raise FileNotFoundError(f"找不到启动器: {exe}")
-    subprocess.Popen(
-        [str(exe)],
-        cwd=str(exe.parent),
-        close_fds=True,
-    )
+    try:
+        subprocess.Popen([str(exe)], cwd=str(exe.parent), close_fds=True)
+    except OSError as exc:
+        # CreateProcess cannot display UAC for a requireAdministrator executable.
+        if getattr(exc, "winerror", None) != 740:
+            raise
+        os.startfile(str(exe), "runas", cwd=str(exe.parent))
 
 
 def default_vault() -> Path:

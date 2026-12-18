@@ -30,46 +30,46 @@ class ProfileStoreTests(unittest.TestCase):
         self.assertEqual(self.store.list_profiles(), [])
 
     def test_write_and_list_only_required_metadata(self):
-        meta = self.store.write_meta("abc", "测试档案")
+        meta = self.store.write_meta("abcabcabcabc", "测试档案")
         self.assertEqual(self.store.list_profiles(), [meta])
         path = self.store.profile_dir(meta.id) / "meta.json"
         raw = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(raw, {"id": meta.id, "name": meta.name, "saved_at": meta.saved_at})
 
     def test_last_profile_id_roundtrip(self):
-        self.store.write_last_profile_id("abc")
-        self.assertEqual(self.store.read_last_profile_id(), "abc")
+        self.store.write_last_profile_id("abcabcabcabc")
+        self.assertEqual(self.store.read_last_profile_id(), "abcabcabcabc")
 
     def test_delete_profile_clears_last_id(self):
-        self.store.write_meta("abc", "大号")
-        (self.store.files_dir("abc")).mkdir(parents=True)
-        self.store.write_last_profile_id("abc")
-        self.store.delete("abc")
+        self.store.write_meta("abcabcabcabc", "大号")
+        (self.store.files_dir("abcabcabcabc")).mkdir(parents=True)
+        self.store.write_last_profile_id("abcabcabcabc")
+        self.store.delete("abcabcabcabc")
         self.assertEqual(self.store.list_profiles(), [])
-        self.assertFalse(self.store.profile_dir("abc").exists())
+        self.assertFalse(self.store.profile_dir("abcabcabcabc").exists())
         self.assertIsNone(self.store.read_last_profile_id())
 
     def test_rename_profile_keeps_id(self):
-        self.store.write_meta("abc", "大号")
-        renamed = self.store.rename("abc", "小号")
-        self.assertEqual(renamed.id, "abc")
+        self.store.write_meta("abcabcabcabc", "大号")
+        renamed = self.store.rename("abcabcabcabc", "小号")
+        self.assertEqual(renamed.id, "abcabcabcabc")
         self.assertEqual(renamed.name, "小号")
-        self.assertEqual(self.store.get("abc").name, "小号")
+        self.assertEqual(self.store.get("abcabcabcabc").name, "小号")
 
     def test_rename_rejects_duplicate_name(self):
-        self.store.write_meta("aaa", "大号")
-        self.store.write_meta("bbb", "小号")
+        self.store.write_meta("aaaaaaaaaaaa", "大号")
+        self.store.write_meta("bbbbbbbbbbbb", "小号")
         with self.assertRaises(ValueError):
-            self.store.rename("bbb", "大号")
+            self.store.rename("bbbbbbbbbbbb", "大号")
 
     def test_rename_discards_legacy_identity_fields(self):
-        self.store.write_meta("abc", "测试档案")
-        path = self.store.profile_dir("abc") / "meta.json"
+        self.store.write_meta("abcabcabcabc", "测试档案")
+        path = self.store.profile_dir("abcabcabcabc") / "meta.json"
         raw = json.loads(path.read_text(encoding="utf-8"))
         raw.update(login_account="mock-account", fingerprint="mock-fingerprint")
         path.write_text(json.dumps(raw), encoding="utf-8")
 
-        renamed = self.store.rename("abc", "重命名档案")
+        renamed = self.store.rename("abcabcabcabc", "重命名档案")
 
         self.assertEqual(renamed.saved_at, raw["saved_at"])
         updated = json.loads(path.read_text(encoding="utf-8"))
@@ -202,10 +202,10 @@ class SnapshotTests(unittest.TestCase):
 
     def test_restore_refuses_when_required_file_missing(self):
         self._write_live(account="111", db=b"live")
-        self.store.write_meta("broken", "坏档案")
-        self.store.files_dir("broken").mkdir(parents=True)
+        self.store.write_meta("badbadbadbad", "坏档案")
+        self.store.files_dir("badbadbadbad").mkdir(parents=True)
         with self.assertRaises(RestoreError):
-            self.svc.restore_profile("broken")
+            self.svc.restore_profile("badbadbadbad")
         self.assertEqual((self.game_root / "storage" / "mssdk.db").read_bytes(), b"live")
         self.assertFalse(self.store.rollback_dir.exists())
 
